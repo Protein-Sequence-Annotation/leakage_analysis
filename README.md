@@ -15,7 +15,7 @@ Family* means the same Pfam, or the same clan. The x-axis is mean false positive
 | [ProteinSequenceAnnotation/PSALM_weights](https://huggingface.co/ProteinSequenceAnnotation/PSALM_weights/tree/main) | PSALM weights: `clean`, `leaky`, `leaky10`, `ur50`, and `esm2`, each as `model.safetensors` |
 | [ProteinSequenceAnnotation/tree_weights](https://huggingface.co/ProteinSequenceAnnotation/tree_weights) | `clean.cbm`, `leaky.cbm`, `leaky10.cbm`, `ur50.cbm`, `esm.cbm` |
 | [ProteinSequenceAnnotation/pfamseq-CHISEL-splits](https://huggingface.co/datasets/ProteinSequenceAnnotation/pfamseq-CHISEL-splits) | Evaluation FASTA files and ground-truth dictionaries |
-| [Protein-Sequence-Annotation/PSALM](https://github.com/Protein-Sequence-Annotation/PSALM) | PSALM-2 model code used to load a checkpoint and scan sequences |
+| This repository | `psalm_scan.py` and `decoder.py` load the checkpoint and scan sequences. A separate PSALM checkout is not required. |
 
 The recent test and validation ROC uses the redundancy-filtered CHISEL files:
 
@@ -29,6 +29,8 @@ The recent test and validation ROC uses the redundancy-filtered CHISEL files:
 | Path | Role |
 | --- | --- |
 | `plot_roc_curve.py` | ROC script |
+| `psalm_scan.py` | Builds the encoder and Pfam head, loads `model.safetensors`, and scans one sequence |
+| `decoder.py` | Domain decoder used by that scan |
 | `pfam_label_mapping.pkl` | Family label map |
 | `fam_clan.pkl` | Pfam to clan map |
 | `pfs90_clean_train_transitions.pkl` | Decoder transitions |
@@ -44,21 +46,21 @@ Clone this repository, then download the Hugging Face files into the provisional
 git clone https://github.com/Protein-Sequence-Annotation/leakage_analysis.git
 cd leakage_analysis
 
-hf download ProteinSequenceAnnotation/PSALM_weights --local-dir checkpoints
-hf download ProteinSequenceAnnotation/tree_weights --local-dir trees
+huggingface-cli download ProteinSequenceAnnotation/PSALM_weights --local-dir checkpoints
+huggingface-cli download ProteinSequenceAnnotation/tree_weights --local-dir trees
 
-hf download ProteinSequenceAnnotation/esm2_t33_650M_PFS90_clean --local-dir encoders/clean
-hf download ProteinSequenceAnnotation/esm2_t33_650M_PFS90_leaky --local-dir encoders/leaky
-hf download ProteinSequenceAnnotation/esm2_t33_650M_PFS90_leaky10x --local-dir encoders/leaky10
-hf download ProteinSequenceAnnotation/esm2_t33_650M_UR50_200K_steps --local-dir encoders/ur50
-hf download facebook/esm2_t33_650M_UR50D --local-dir encoders/esm
+huggingface-cli download ProteinSequenceAnnotation/esm2_t33_650M_PFS90_clean --local-dir encoders/clean
+huggingface-cli download ProteinSequenceAnnotation/esm2_t33_650M_PFS90_leaky --local-dir encoders/leaky
+huggingface-cli download ProteinSequenceAnnotation/esm2_t33_650M_PFS90_leaky10x --local-dir encoders/leaky10
+huggingface-cli download ProteinSequenceAnnotation/esm2_t33_650M_UR50_200K_steps --local-dir encoders/ur50
+huggingface-cli download facebook/esm2_t33_650M_UR50D --local-dir encoders/esm
 
-hf download ProteinSequenceAnnotation/pfamseq-CHISEL-splits \
+huggingface-cli download ProteinSequenceAnnotation/pfamseq-CHISEL-splits \
   pfamseq_test_redundancy_filtered.fa \
   pfamseq_val_redundancy_filtered.fa \
   annotations/test_dict_redundancy_filtered.pkl \
   annotations/val_dict_redundancy_filtered.pkl \
-  --type dataset \
+  --repo-type dataset \
   --local-dir eval
 ```
 
@@ -102,55 +104,29 @@ leakage_analysis/
     annotations/val_dict_redundancy_filtered.pkl
 ```
 
-## PSALM-2 setup
+## Model loading
 
-The script imports `psalm_model.PSALM`, builds the model from `src/config.yaml`, and then loads `model.safetensors`. Put the PSALM-2 `src` directory on `PYTHONPATH` so that import succeeds:
+`psalm_scan.py` builds the network from `--base-model`, which must be an encoder directory or Hugging Face model id. That encoder supplies `config.json`, `tokenizer_config.json`, `vocab.txt`, and `special_tokens_map.json`. The script then replaces the initialized weights with `model.safetensors` from `--checkpoint`. A directory that still contains `pytorch_model.bin` is also accepted.
 
-```bash
-export PYTHONPATH=/path/to/PSALM-2/src:${PYTHONPATH}
-```
+| Model | `--base-model` | `--checkpoint` | `--tree-score` |
+| --- | --- | --- | --- |
+| clean | `encoders/clean` | `checkpoints/clean` | `trees/clean.cbm` |
+| leaky | `encoders/leaky` | `checkpoints/leaky` | `trees/leaky.cbm` |
+| leaky10 | `encoders/leaky10` | `checkpoints/leaky10` | `trees/leaky10.cbm` |
+| ur50 | `encoders/ur50` | `checkpoints/ur50` | `trees/ur50.cbm` |
+| esm | `encoders/esm` | `checkpoints/esm2` | `trees/esm.cbm` |
 
-Before each run, edit `PSALM-2/src/config.yaml`. `PSALM()` reads that file when it builds the encoder and tokenizer. The safetensors file then replaces those initialized weights.
-
-Change `model_name` to the encoder for the model being scored:
-
-| Model | `model_name` |
-| --- | --- |
-| clean | `encoders/clean` or `ProteinSequenceAnnotation/esm2_t33_650M_PFS90_clean` |
-| leaky | `encoders/leaky` or `ProteinSequenceAnnotation/esm2_t33_650M_PFS90_leaky` |
-| leaky10 | `encoders/leaky10` or `ProteinSequenceAnnotation/esm2_t33_650M_PFS90_leaky10x` |
-| ur50 | `encoders/ur50` or `ProteinSequenceAnnotation/esm2_t33_650M_UR50_200K_steps` |
-| esm | `encoders/esm` or `facebook/esm2_t33_650M_UR50D`. The PSALM weights for this model are in `checkpoints/esm2`. |
-
-Keep these values for the leakage checkpoints:
-
-| Setting | Value |
-| --- | --- |
-| `output_size` | `72229` |
-| `max_position_embeddings` | `4098` |
-| `use_fa` | `true` when FlashAttention is installed and the run uses a CUDA GPU. Set `false` for CPU, or when FlashAttention is unavailable. |
-| `freeze_esm` | `true` is fine for inference. The loaded checkpoint supplies the weights. |
-
-`--base-model` is unused on this PSALM-2 path. The encoder comes from `config.yaml`. The script loads `model.safetensors` from the checkpoint directory. A directory that still contains `pytorch_model.bin` is also accepted.
+`--output-size` defaults to `72229`. `--use-fa` is off by default. Add `--use-fa` to match the leakage scans on a CUDA GPU with FlashAttention installed.
 
 ## Sample
 
-Clean model, test split. The tokenizer and encoder config come from `encoders/clean` (`config.json`, `tokenizer_config.json`, `vocab.txt`, and `special_tokens_map.json`). Set `model_name` in `PSALM-2/src/config.yaml` before the command:
-
-```yaml
-model:
-  model_name: encoders/clean
-  output_size: 72229
-  max_position_embeddings: 4098
-  use_fa: true
-  freeze_esm: true
-```
+Clean model, test split:
 
 ```bash
-export PYTHONPATH=/path/to/PSALM-2/src:${PYTHONPATH}
-
 python plot_roc_curve.py \
   --checkpoint checkpoints/clean \
+  --base-model encoders/clean \
+  --use-fa \
   --fasta eval/pfamseq_test_redundancy_filtered.fa \
   --domain-dict eval/annotations/test_dict_redundancy_filtered.pkl \
   --negatives-fasta fpr_test.fasta \
@@ -167,7 +143,7 @@ That writes `roc_clean_test.svg` and `roc_clean_test.tsv`. Change any path that 
 
 For validation, use `eval/pfamseq_val_redundancy_filtered.fa`, `eval/annotations/val_dict_redundancy_filtered.pkl`, and `val_train_overlaps.txt`.
 
-For another model, change `--checkpoint`, `--tree-score`, `--output`, and `model_name` in `config.yaml`. The ESM run uses `--checkpoint checkpoints/esm2` and `--tree-score trees/esm.cbm`.
+For another model, change `--checkpoint`, `--base-model`, `--tree-score`, and `--output` using the table above. Omit `--use-fa` when FlashAttention is unavailable.
 
 `--fam-subset-famstar` keeps a ground-truth domain when its Pfam is in the subset or shares a clan with a listed family.
 
@@ -201,11 +177,13 @@ These arguments have defaults. Change them only when you want a different run:
 | `--ylim` | `0 1` | `0 1` |
 | `--format` | `svg` | `svg`, `png`, or `pdf` |
 | `--progress-every` | `1000` | `1000` |
-| `--base-model` | `facebook/esm2_t33_650M_UR50D` | unused when PSALM-2 `psalm_model` is imported |
+| `--base-model` | `facebook/esm2_t33_650M_UR50D` | the encoder for the model being scored |
+| `--output-size` | `72229` | `72229` |
+| `--use-fa` | off | on for the leakage CUDA scans |
 | `--stitch` | off | leave off |
 | `--interpro-map` | none | unused for these Pfam dictionaries |
 
-Also change `model_name` in `PSALM-2/src/config.yaml` for each model, as listed above.
+Also set `--base-model` to the encoder for the model being scored.
 
 ## Outputs
 
@@ -218,4 +196,11 @@ The script uses 1,000 score thresholds. Those thresholds are chosen to match the
 
 ## Requirements
 
-PSALM-2 source code, PyTorch, safetensors, Biopython, CatBoost, NumPy, Matplotlib, and the Hugging Face `hf` CLI for the downloads. A GPU is optional. FlashAttention is required only when `use_fa` is `true`.
+Python 3.12. Install PyTorch for CUDA 12.4, then the remaining packages:
+
+```bash
+python -m pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cu124
+python -m pip install -r requirements.txt
+```
+
+`requirements.txt` pins Transformers 4.48.0, safetensors 0.5.2, Numba 0.61.2, Biopython 1.85, CatBoost 1.2.8, NumPy 2.2.0, Matplotlib 3.10.6, and Hugging Face Hub 0.27.1. That Hub version provides `huggingface-cli download`. `faesm==0.1.1` is included for `--use-fa`. Omit that package and the flag when FlashAttention is unavailable. A GPU is optional for a run without `--use-fa`.

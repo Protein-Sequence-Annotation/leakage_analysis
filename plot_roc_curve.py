@@ -86,7 +86,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--base-model",
         default="facebook/esm2_t33_650M_UR50D",
-        help="Base encoder name or directory used with a training checkpoint.",
+        help="Encoder name or directory. Supplies the tokenizer and config.json. The safetensors file then replaces the weights.",
+    )
+    parser.add_argument(
+        "--output-size",
+        type=int,
+        default=72229,
+        help="Pfam head size. The leakage checkpoints use 72229.",
+    )
+    parser.add_argument(
+        "--use-fa",
+        action="store_true",
+        help="Decode with FlashAttention. The leakage scans used this on CUDA. Omit it when FlashAttention is unavailable.",
     )
     parser.add_argument("--output", default="roc_curve", help="Output prefix for the figure and the curve table.")
     parser.add_argument("--device", default=None, help="Torch device, for example cuda or cpu.")
@@ -506,13 +517,6 @@ def load_label_map(path: str) -> dict:
     return mapping
 
 
-def load_transitions(path: str) -> Any:
-    suffix = Path(path).suffix.lower()
-    if suffix in {".pkl", ".pickle", ".json"}:
-        return load_table(path)
-    raise ValueError(f"Transitions must be JSON or pickle: {path}")
-
-
 def resolve_weight_file(checkpoint: Path) -> Path:
     """Prefer model.safetensors. Fall back to pytorch_model.bin."""
     if checkpoint.is_file():
@@ -571,37 +575,21 @@ def load_model(args: argparse.Namespace):
             "Missing " + " and ".join(missing) + ". Pass the file, or place it in the checkpoint directory."
         )
 
-    # PSALM-2 builds the architecture from src/config.yaml, then loads the
-    # published model.safetensors. pytorch_model.bin remains accepted.
-    try:
-        from psalm_model import PSALM as PSALM2
-    except ImportError:
-        PSALM2 = None
-    if PSALM2 is not None and hasattr(PSALM2, "from_checkpoint"):
-        import torch
+    # psalm_scan builds the encoder from --base-model, then loads model.safetensors.
+    import torch
+    from psalm_scan import PSALM
 
-        weights = resolve_weight_file(checkpoint)
-        model = PSALM2()
-        model.load_state_dict(read_state_dict(weights))
-        device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
-        model = model.to(device)
-        model.set_decoder_resources(label_map, transitions)
-        model._roc_backend = "psalm2"
-        return model
-
-    from psalm.psalm_model import PSALM, load_label_mapping_file
-
-    transition_obj = load_transitions(transitions)
-    if not isinstance(transition_obj, dict):
-        raise SystemExit("This checkpoint loader needs a JSON transitions file.")
-    model = PSALM.for_inference(
-        str(checkpoint),
+    weights = resolve_weight_file(checkpoint)
+    model = PSALM(
         model_name=args.base_model,
-        label_mapping=load_label_mapping_file(label_map),
-        transitions=transition_obj,
-        device=args.device,
+        output_size=args.output_size,
+        use_fa=args.use_fa,
     )
-    model._roc_backend = "psalm-length"
+    model.load_state_dict(read_state_dict(weights))
+    device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
+    model = model.to(device)
+    model.set_decoder_resources(label_map, transitions)
+    model._roc_backend = "psalm2"
     return model
 
 
