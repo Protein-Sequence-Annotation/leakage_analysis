@@ -37,7 +37,11 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Score one checkpoint and draw one single/double ROC plot."
     )
-    parser.add_argument("--checkpoint", required=True, help="Model checkpoint directory or weight file.")
+    parser.add_argument(
+        "--checkpoint",
+        required=True,
+        help="Checkpoint directory, model.safetensors, or pytorch_model.bin.",
+    )
     parser.add_argument("--fasta", required=True, help="Evaluation FASTA.")
     parser.add_argument("--domain-dict", required=True, help="Ground-truth domain dictionary.")
     parser.add_argument("--negatives-fasta", required=True, help="Negative FASTA used for the false-positive axis.")
@@ -509,6 +513,37 @@ def load_transitions(path: str) -> Any:
     raise ValueError(f"Transitions must be JSON or pickle: {path}")
 
 
+def resolve_weight_file(checkpoint: Path) -> Path:
+    """Prefer model.safetensors. Fall back to pytorch_model.bin."""
+    if checkpoint.is_file():
+        return checkpoint
+    for name in ("model.safetensors", "pytorch_model.bin"):
+        candidate = checkpoint / name
+        if candidate.is_file():
+            return candidate
+    raise SystemExit(
+        f"No model.safetensors or pytorch_model.bin in {checkpoint}."
+    )
+
+
+def read_state_dict(path: Path) -> Dict[str, Any]:
+    if path.suffix.lower() == ".safetensors":
+        try:
+            from safetensors.torch import load_file
+        except ImportError as exc:
+            raise SystemExit("Install safetensors to load model.safetensors.") from exc
+        return load_file(str(path))
+    import torch
+
+    try:
+        state = torch.load(str(path), map_location="cpu", weights_only=True)
+    except TypeError:
+        state = torch.load(str(path), map_location="cpu")
+    if not isinstance(state, dict):
+        raise SystemExit(f"Expected a state dict in {path}.")
+    return state
+
+
 def load_model(args: argparse.Namespace):
     checkpoint = Path(args.checkpoint)
     label_map = resolve_sidecar(
@@ -536,13 +571,20 @@ def load_model(args: argparse.Namespace):
             "Missing " + " and ".join(missing) + ". Pass the file, or place it in the checkpoint directory."
         )
 
-    # PSALM-2 checkpoints are loaded with from_checkpoint and pickled decoder files.
+    # PSALM-2 builds the architecture from src/config.yaml, then loads the
+    # published model.safetensors. pytorch_model.bin remains accepted.
     try:
         from psalm_model import PSALM as PSALM2
     except ImportError:
         PSALM2 = None
     if PSALM2 is not None and hasattr(PSALM2, "from_checkpoint"):
-        model = PSALM2.from_checkpoint(str(checkpoint), device=args.device)
+        import torch
+
+        weights = resolve_weight_file(checkpoint)
+        model = PSALM2()
+        model.load_state_dict(read_state_dict(weights))
+        device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
+        model = model.to(device)
         model.set_decoder_resources(label_map, transitions)
         model._roc_backend = "psalm2"
         return model
